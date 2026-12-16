@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -25,3 +25,11 @@ jobs:
         with:
           name: AnSettings-apk
           path: app/build/outputs/apk/release/*.apk
+      - name: Publish latest build as a release (download straight from a phone)
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view latest >/dev/null 2>&1 || gh release create latest --prerelease -t "AnSettings (latest build)" -n "Automatic build of the newest commit. Signed with the public test key from the repository. Needs checking on a real phone."
+          cp app/build/outputs/apk/release/*.apk AnSettings.apk
+          gh release upload latest AnSettings.apk --clobber
