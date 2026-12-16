@@ -38,6 +38,7 @@ sealed interface Screen {
     data object Home : Screen
     data class Category(val cat: Cat) : Screen
     data object Tweaks : Screen
+    data object About : Screen
     data object StylePick : Screen
 }
 
@@ -56,6 +57,7 @@ fun App() {
                 val list = ENTRIES.filter { it.cat == s.cat }
                 items(list.size) { i -> EntryRow(style, i, list.size, list[i]) }
             }
+            Screen.About -> Frame(tr("Про пристрій", "About device"), style, { screen = Screen.Home }) { item { AboutDevice() } }
             Screen.Tweaks -> Frame(tr("Твіки (Shizuku)", "Tweaks (Shizuku)"), style, { screen = Screen.Home }) { tweaks() }
             Screen.StylePick -> Frame(tr("Стиль застосунку", "App style"), style, { screen = Screen.Home }) {
                 val all = StyleId.entries
@@ -124,8 +126,7 @@ private fun HomeScreen(style: StyleId, go: (Screen) -> Unit) {
             return@Frame
         }
         if (style.deviceCard) item {
-            val about = ENTRIES.first { it.action == Settings.ACTION_DEVICE_INFO_SETTINGS }
-            Card(Modifier.fillMaxWidth().clickable { launch(ctx, about) }, shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+            Card(Modifier.fillMaxWidth().clickable { go(Screen.About) }, shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
                 Column(Modifier.padding(20.dp)) {
                     Text(Build.MODEL, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
                     Text("${Build.MANUFACTURER} · Android ${Build.VERSION.RELEASE}", color = MaterialTheme.colorScheme.onPrimaryContainer)
@@ -152,10 +153,13 @@ private fun HomeScreen(style: StyleId, go: (Screen) -> Unit) {
         }
         item { Spacer(Modifier.height(8.dp)) }
         item {
-            SettingRow(style, 0, 2, Icons.Rounded.AutoFixHigh, tr("Твіки (Shizuku)", "Tweaks (Shizuku)"), tr("Анімації, шрифт, DPI та інше", "Animations, font, DPI and more")) { go(Screen.Tweaks) }
+            SettingRow(style, 0, 3, Icons.Rounded.PhoneAndroid, tr("Про пристрій", "About device"), "${Build.MANUFACTURER} ${Build.MODEL}") { go(Screen.About) }
         }
         item {
-            SettingRow(style, 1, 2, Icons.Rounded.Palette, tr("Стиль застосунку", "App style"), style.label) { go(Screen.StylePick) }
+            SettingRow(style, 1, 3, Icons.Rounded.AutoFixHigh, tr("Твіки (Shizuku)", "Tweaks (Shizuku)"), tr("Анімації, шрифт, DPI та інше", "Animations, font, DPI and more")) { go(Screen.Tweaks) }
+        }
+        item {
+            SettingRow(style, 2, 3, Icons.Rounded.Palette, tr("Стиль застосунку", "App style"), style.label) { go(Screen.StylePick) }
         }
     }
 }
@@ -224,7 +228,7 @@ private fun QuickTiles(style: StyleId, shizuku: Boolean, tick: Int) {
     var local by remember { mutableIntStateOf(0) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TILES.forEach { t ->
-            val isOn = remember(tick, local) { Settings.Global.getInt(ctx.contentResolver, t.key, 0) == 1 }
+            val isOn = remember(tick, local) { isTileOn(ctx, t.key) }
             val bg = if (isOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh
             val fg = if (isOn) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
             Column(
@@ -246,6 +250,19 @@ private fun QuickTiles(style: StyleId, shizuku: Boolean, tick: Int) {
             }
         }
     }
+}
+
+/** Mobile data is stored per SIM (`mobile_data<subId>`) on many phones; the plain key can be a stale leftover. */
+private fun isTileOn(ctx: Context, key: String): Boolean {
+    val cr = ctx.contentResolver
+    if (key == "mobile_data") {
+        val sub = try { android.telephony.SubscriptionManager.getDefaultDataSubscriptionId() } catch (_: Throwable) { -1 }
+        if (sub >= 0) {
+            val v = Settings.Global.getInt(cr, "mobile_data$sub", -1)
+            if (v != -1) return v == 1
+        }
+    }
+    return Settings.Global.getInt(cr, key, 0) == 1
 }
 
 private fun openAction(ctx: Context, action: String) {
@@ -390,7 +407,11 @@ private fun SwitchCard(title: String, checked: Boolean, onChange: (Boolean) -> U
     Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            Switch(checked = checked, onCheckedChange = onChange)
+            Switch(
+                checked = checked,
+                onCheckedChange = onChange,
+                thumbContent = { Icon(if (checked) Icons.Rounded.Check else Icons.Rounded.Close, null, Modifier.size(SwitchDefaults.IconSize)) },
+            )
         }
     }
 }
