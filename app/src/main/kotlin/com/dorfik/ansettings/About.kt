@@ -21,6 +21,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import android.app.WallpaperManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.Canvas
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -169,6 +181,7 @@ fun readDeviceInfo(ctx: Context): DeviceInfo {
 fun AboutDevice() {
     val ctx = LocalContext.current
     val info = remember { readDeviceInfo(ctx) }
+    val wallpaper by produceState<ImageBitmap?>(null) { value = withContext(Dispatchers.IO) { loadWallpaper(ctx) } }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // top card: name, codename, system version + status, phone picture
         Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
@@ -189,7 +202,7 @@ fun AboutDevice() {
                     }
                     Text(info.androidLine, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                PhonePicture()
+                PhonePicture(wallpaper)
             }
         }
         // hardware card
@@ -240,37 +253,50 @@ private fun Bar(label: String, used: Long, total: Long) {
     }
 }
 
-/** A simple phone outline filled with the theme colours (the real wallpaper is not readable without a storage permission). */
-@Composable
-private fun PhonePicture() {
-    val a = MaterialTheme.colorScheme.primary
-    val b = MaterialTheme.colorScheme.tertiary
-    Box(
-        Modifier.size(width = 84.dp, height = 160.dp).clip(RoundedCornerShape(18.dp))
-            .background(Brush.linearGradient(listOf(a, b)))
-            .border(3.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f), RoundedCornerShape(18.dp)),
-    )
+/** Wallpaper for the preview: system file via Shizuku if readable, else WallpaperManager (needs storage access on 13+), else null. */
+private fun loadWallpaper(ctx: Context): ImageBitmap? {
+    fun decode(b: ByteArray): Bitmap? {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(b, 0, b.size, o)
+        if (o.outWidth <= 0) return null
+        var sample = 1
+        while (o.outHeight / sample > 1200) sample *= 2
+        return BitmapFactory.decodeByteArray(b, 0, b.size, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+    if (Shell.state() == ShizukuState.READY) {
+        for (f in listOf("wallpaper_orig", "wallpaper")) {
+            try {
+                val out = Shell.run("head -c 12000000 /data/system/users/0/$f 2>/dev/null | base64 -w0")
+                if (out.length > 1000 && !out.contains(' ')) {
+                    val bmp = decode(Base64.decode(out, Base64.DEFAULT))
+                    if (bmp != null) return bmp.asImageBitmap()
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+    return try {
+        val d = WallpaperManager.getInstance(ctx).drawable ?: return null
+        val w = d.intrinsicWidth.coerceAtLeast(1)
+        val h = d.intrinsicHeight.coerceAtLeast(1)
+        val k = minOf(1f, 1200f / h)
+        val bmp = Bitmap.createBitmap((w * k).toInt().coerceAtLeast(1), (h * k).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        d.setBounds(0, 0, bmp.width, bmp.height)
+        d.draw(android.graphics.Canvas(bmp))
+        bmp.asImageBitmap()
+    } catch (_: Throwable) { null }
 }
 
-/** Own mini "version badge": a scalloped shape with the Android major version (not Google's artwork). */
+/** Phone outline with the device wallpaper inside (theme gradient when the wallpaper cannot be read). */
 @Composable
-private fun AndroidBadge(version: String, modifier: Modifier = Modifier) {
-    val fill = MaterialTheme.colorScheme.primaryContainer
-    Box(modifier.size(64.dp), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val r0 = size.minDimension / 2f * 0.88f
-            val path = Path()
-            val n = 360
-            for (i in 0..n) {
-                val a = 2 * PI * i / n
-                val r = r0 * (1f + 0.07f * cos(8 * a).toFloat())
-                val x = size.width / 2f + (r * cos(a)).toFloat()
-                val y = size.height / 2f + (r * sin(a)).toFloat()
-                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-            }
-            path.close()
-            drawPath(path, fill)
-        }
-        Text(version, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+private fun PhonePicture(wallpaper: ImageBitmap?) {
+    val a = MaterialTheme.colorScheme.primary
+    val b = MaterialTheme.colorScheme.tertiary
+    val shape = RoundedCornerShape(18.dp)
+    Box(
+        Modifier.size(width = 84.dp, height = 170.dp).clip(shape)
+            .background(Brush.linearGradient(listOf(a, b)))
+            .border(3.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f), shape),
+    ) {
+        if (wallpaper != null) Image(wallpaper, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
 }
