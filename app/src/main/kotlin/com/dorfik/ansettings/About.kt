@@ -21,7 +21,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.Canvas
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.text.font.FontWeight
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.PI
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.io.File
@@ -44,9 +54,38 @@ class DeviceInfo(
     val kernel: String,
     val hardware: String,
     val abis: String,
+    val osVersion: String,
+    val official: Boolean,
+    val androidMajor: String,
 )
 
 private fun gb(b: Long) = String.format("%.2f %s", b / 1073741824.0, tr("ГБ", "GB"))
+
+private fun prop(key: String): String = try {
+    Class.forName("android.os.SystemProperties").getMethod("get", String::class.java, String::class.java).invoke(null, key, "") as String
+} catch (_: Throwable) { "" }
+
+/** Vendor skin version (XOS / HiOS / OriginOS …) like "v14.5"; falls back to the Android release. */
+private fun osVersion(): String {
+    val keys = listOf("ro.tranos.version", "ro.os_version", "ro.build.version.tranos", "ro.tos.version", "ro.build.version.xos",
+        "ro.transsion.os.version", "ro.build.version.hios", "ro.build.version.opporom", "ro.miui.ui.version.name", "ro.build.version.oplusrom", "ro.build.version.emui")
+    val re = Regex("\\d+(\\.\\d+)+")
+    for (k in keys) {
+        val v = prop(k)
+        val m = re.find(v)
+        if (m != null) return "v" + m.value.split('.').take(2).joinToString(".")
+        if (v.isNotBlank() && v.any { it.isDigit() }) return "v" + v.filter { it.isDigit() || it == '.' }
+    }
+    return "Android " + Build.VERSION.RELEASE
+}
+
+/** Official = locked bootloader (verified boot green) and release-keys build. */
+private fun isOfficial(): Boolean {
+    val state = prop("ro.boot.verifiedbootstate")
+    val locked = prop("ro.boot.flash.locked")
+    val lockedOk = state == "green" || (state.isEmpty() && locked == "1")
+    return lockedOk && Build.TAGS.contains("release-keys")
+}
 
 /** Reads what the phone says about itself. Every part is optional: when a source is blocked the field shows a dash. */
 fun readDeviceInfo(ctx: Context): DeviceInfo {
@@ -58,7 +97,6 @@ fun readDeviceInfo(ctx: Context): DeviceInfo {
         val maxKhz = (0 until cores).mapNotNull { safe { File("/sys/devices/system/cpu/cpu$it/cpufreq/cpuinfo_max_freq").readText().trim().toLong() } }.maxOrNull()
         buildString {
             append(name)
-            append(" · ").append(cores).append(tr(" ядер", " cores"))
             if (maxKhz != null) append(String.format(" · %.2f GHz", maxKhz / 1_000_000.0))
         }
     } ?: "—"
@@ -68,7 +106,7 @@ fun readDeviceInfo(ctx: Context): DeviceInfo {
         val m = DisplayMetrics()
         @Suppress("DEPRECATION") d.getRealMetrics(m)
         val hz = d.supportedModes.maxOf { it.refreshRate }.roundToInt()
-        "${m.widthPixels} × ${m.heightPixels}, $hz Hz, ${m.densityDpi} dpi"
+        "${m.widthPixels} × ${m.heightPixels}, $hz Hz"
     } ?: "—"
 
     val battery = safe {
@@ -121,6 +159,9 @@ fun readDeviceInfo(ctx: Context): DeviceInfo {
         kernel = System.getProperty("os.version") ?: "—",
         hardware = Build.HARDWARE,
         abis = Build.SUPPORTED_ABIS.joinToString(", "),
+        osVersion = osVersion(),
+        official = isOfficial(),
+        androidMajor = Build.VERSION.RELEASE.substringBefore('.'),
     )
 }
 
@@ -129,21 +170,32 @@ fun AboutDevice() {
     val ctx = LocalContext.current
     val info = remember { readDeviceInfo(ctx) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // top card: name, codename, system, phone picture
+        // top card: name, codename, system version + status, phone picture
         Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
             Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(info.model, style = MaterialTheme.typography.headlineSmall)
                     Text("(${info.codename})", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(24.dp))
-                    Text(info.androidLine, style = MaterialTheme.typography.titleSmall)
-                    Text(info.build, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(info.osVersion, style = MaterialTheme.typography.titleMedium)
+                        Text("—", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (info.official) tr("Офіційна", "Official") else tr("Неофіційна", "Unofficial"), style = MaterialTheme.typography.titleMedium)
+                        Icon(
+                            if (info.official) Icons.Filled.CheckCircle else Icons.Filled.Warning, null,
+                            Modifier.size(20.dp),
+                            tint = if (info.official) Color(0xFF2E9E5B) else MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Text(info.androidLine, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 PhonePicture()
             }
         }
         // hardware card
         Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+            Box {
+            AndroidBadge(info.androidMajor, Modifier.align(Alignment.TopEnd).padding(16.dp))
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Field(tr("Процесор", "Processor"), info.soc)
                 Field(tr("Дисплей", "Display"), info.display)
@@ -151,6 +203,7 @@ fun AboutDevice() {
                 Field(tr("Камера", "Camera"), info.cameras)
                 Bar("RAM", info.ramUsed, info.ramTotal)
                 Bar("ROM", info.romUsed, info.romTotal)
+            }
             }
         }
         // software card
@@ -197,4 +250,27 @@ private fun PhonePicture() {
             .background(Brush.linearGradient(listOf(a, b)))
             .border(3.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f), RoundedCornerShape(18.dp)),
     )
+}
+
+/** Own mini "version badge": a scalloped shape with the Android major version (not Google's artwork). */
+@Composable
+private fun AndroidBadge(version: String, modifier: Modifier = Modifier) {
+    val fill = MaterialTheme.colorScheme.primaryContainer
+    Box(modifier.size(64.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val r0 = size.minDimension / 2f * 0.88f
+            val path = Path()
+            val n = 360
+            for (i in 0..n) {
+                val a = 2 * PI * i / n
+                val r = r0 * (1f + 0.07f * cos(8 * a).toFloat())
+                val x = size.width / 2f + (r * cos(a)).toFloat()
+                val y = size.height / 2f + (r * sin(a)).toFloat()
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            path.close()
+            drawPath(path, fill)
+        }
+        Text(version, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+    }
 }
