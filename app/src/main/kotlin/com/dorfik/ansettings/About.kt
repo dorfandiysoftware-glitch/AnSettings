@@ -300,3 +300,25 @@ private fun PhonePicture(wallpaper: ImageBitmap?) {
         if (wallpaper != null) Image(wallpaper, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
 }
+/** Own mini "version badge": a scalloped shape with the Android major version (not Google's artwork). */
+@Composable
+private fun AndroidBadge(version: String, modifier: Modifier = Modifier) {
+    val fill = MaterialTheme.colorScheme.primaryContainer
+    Box(modifier.size(64.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val r0 = size.minDimension / 2f * 0.88f
+            val path = Path()
+            val n = 360
+            for (i in 0..n) {
+                val a = 2 * PI * i / n
+                val r = r0 * (1f + 0.07f * cos(8 * a).toFloat())
+                val x = size.width / 2f + (r * cos(a)).toFloat()
+                val y = size.height / 2f + (r * sin(a)).toFloat()
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            path.close()
+            drawPath(path, fill)
+        }
+        Text(version, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+    }
+}
